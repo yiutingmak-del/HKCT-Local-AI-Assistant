@@ -152,6 +152,18 @@ async def analyze_with_local_ai(scraped_text):
     )
     return response.choices[0].message.content.strip()
 
+def delete_task_by_keyword(keyword):
+    """Finds tasks matching a keyword and deletes them."""
+    todos = load_todo()
+    initial_count = len(todos)
+    # Keep tasks that DO NOT match the keyword (case insensitive)
+    new_todos = [t for t in todos if keyword.lower() not in t['task'].lower()]
+    
+    if len(new_todos) < initial_count:
+        save_todo(new_todos)
+        return True  # We deleted something
+    return False     # We found nothing
+
 # --- BOT COMMANDS ---
 @bot.event
 async def on_ready():
@@ -186,36 +198,63 @@ async def add(ctx, *, task):
 
 @bot.command()
 async def chat(ctx, *, user_message):
-    """Talk to the AI (Now knows your homework!)"""
+    """Talk to the AI (Now can ADD and DELETE!)"""
     async with ctx.typing():
         
-        # A. LOAD THE DATA
+        # 1. LOAD DATA
         todos = load_todo()
         if todos:
             task_list_text = "\n".join([f"- {t['task']} (Source: {t['source']})" for t in todos])
         else:
             task_list_text = "The to-do list is currently empty."
 
-        # B. CONSTRUCT THE BRAIN
+        # 2. THE AGENT PROMPT (Now with DELETE instructions)
         system_prompt = f"""
         You are a smart assistant for a Cybersecurity student.
-        CURRENT HOMEWORK LIST:
+        
+        CURRENT TO-DO LIST:
         {task_list_text}
-        INSTRUCTIONS:
-        - If the user asks about homework, use the list above.
-        - If the user wants to reformat the list, output a clean version.
-        - Be concise and helpful.
+        
+        TOOLS:
+        1. IF user wants to ADD a task:
+           Reply: ACTION: ADD | [Task Text]
+        
+        2. IF user wants to DELETE/CLEAR/REMOVE a task:
+           Reply: ACTION: DELETE | [Short Keyword matching the task]
+           (Example: User says "remove the milk", you reply "ACTION: DELETE | milk")
+        
+        3. IF user asks a question, just answer normally.
+        
+        Be concise.
         """
         
         full_prompt = f"{system_prompt}\nUser: {user_message}\nAssistant:"
         
         try:
+            # 3. GET THE AI'S REPLY
             response = client.chat.completions.create(
                 model=LOCAL_MODEL_NAME,
                 messages=[{"role": "user", "content": full_prompt}]
             )
             reply = response.choices[0].message.content.strip()
-            await ctx.reply(reply)
+            
+            # 4. CHECK FOR SECRET CODES
+            if "ACTION: ADD |" in reply:
+                task_part = reply.split("|")[1].strip()
+                add_task_to_db(task_part, source="Chat-Agent")
+                await ctx.reply(f"🤖 **Action:** Added '{task_part}' to your list.")
+            
+            elif "ACTION: DELETE |" in reply:
+                keyword = reply.split("|")[1].strip()
+                success = delete_task_by_keyword(keyword)
+                if success:
+                    await ctx.reply(f"🗑️ **Action:** Deleted tasks containing '{keyword}'.")
+                else:
+                    await ctx.reply(f"⚠️ **Error:** I tried to delete '{keyword}', but I couldn't find it in the list.")
+            
+            else:
+                # Normal chat
+                await ctx.reply(reply)
             
         except Exception as e:
             await ctx.send(f"Error: {e}")
